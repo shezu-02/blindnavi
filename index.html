@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>BlindNav - Smart Vision Aid</title>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header>
+      <nav class="navbar">
+        <div class="nav-left">
+          <a href="#" class="nav-link">Home</a>
+          <a href="#about" class="nav-link">About</a>
+          <a href="#manual" class="nav-link">Manual</a>
+        </div>
+        <button id="themeToggle">Switch to Dark Mode</button>
+      </nav>
+    </header>
+
+    <main>
+      <h2>BlindNav - Smart Vision Aid</h2>
+
+      <div class="video-container">
+        <video id="video" width="640" height="480" autoplay muted></video>
+        <canvas id="canvas" width="640" height="480"></canvas>
+      </div>
+
+      <div class="button-container">
+        <button onclick="playClick(); startDetection()" accesskey="S">
+          Start Detection
+        </button>
+        <button onclick="playClick(); stopDetection()" accesskey="P">
+          Pause Alerts
+        </button>
+      </div>
+
+      <div id="object-list" class="object-list">No obstacles detected</div>
+
+      <!-- About Section -->
+      <section id="about">
+        <h3>About BlindNav</h3>
+        <p>
+          <strong>BlindNav</strong> is an assistive technology solution designed for the visually impaired.
+          It leverages real-time object detection using a webcam to provide audio feedback about nearby obstacles.
+        </p>
+        <p>
+          This project was created to enhance mobility, safety, and independence for people with vision impairments.
+          By translating visual input into descriptive speech and haptic feedback, BlindNav helps users navigate
+          unfamiliar environments confidently and safely.
+        </p>
+        <p>
+          <strong>Benefits:</strong>
+          <ul>
+            <li>Real-time obstacle detection and alerts</li>
+            <li>Directional audio cues (left/right guidance)</li>
+            <li>Haptic feedback via vibration</li>
+            <li>Web-based and lightweight</li>
+            <li>Customizable with voice and theme controls</li>
+          </ul>
+        </p>
+      </section>
+
+      <!-- Manual Section -->
+      <section id="manual">
+        <h3>Manual - How to Use BlindNav</h3>
+        <ol>
+          <li>Allow camera access when prompted.</li>
+          <li>Click <strong>Start Detection</strong> (or press <kbd>S</kbd>) to begin obstacle detection.</li>
+          <li>The app will use audio feedback and on-screen labels to inform you of detected objects.</li>
+          <li>To pause detection, click <strong>Pause Alerts</strong> (or press <kbd>P</kbd>).</li>
+          <li>Use the <strong>theme toggle</strong> to switch between dark and light modes.</li>
+        </ol>
+        <p><strong>Note:</strong> Ensure your device has speakers or haptic support for full experience.</p>
+      </section>
+    </main>
+
+    <footer>
+      <p>© 2025 BlindNav Project | Developed by You</p>
+    </footer>
+
+    <!-- TensorFlow.js -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <!-- COCO-SSD model -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+
+    <!-- Custom JS -->
+    <script>
+      const video = document.getElementById("video");
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d");
+      const objectList = document.getElementById("object-list");
+      const themeToggleBtn = document.getElementById("themeToggle");
+
+      let isDetectionRunning = false;
+      let detectionFrameId;
+
+      navigator.mediaDevices
+        .getUserMedia({ video: true })
+        .then((stream) => {
+          video.srcObject = stream;
+        })
+        .catch((err) => console.error("Error accessing camera:", err));
+
+      let model;
+
+      async function startDetection() {
+        if (isDetectionRunning) return;
+        isDetectionRunning = true;
+        model = await cocoSsd.load();
+        detectFrame();
+      }
+
+      function stopDetection() {
+        if (!isDetectionRunning) return;
+        isDetectionRunning = false;
+        cancelAnimationFrame(detectionFrameId);
+        window.speechSynthesis.cancel();
+        objectList.innerHTML = "Detection paused";
+      }
+
+      function playClick() {
+        const audio = new Audio("https://assets.mixkit.co/sfx/preview/mixkit-arcade-game-jump-coin-216.mp3");
+        audio.volume = 0.3;
+        audio.play().catch((e) => console.log("Audio error:", e));
+      }
+
+      function vibrate() {
+        if ("vibrate" in navigator) navigator.vibrate(200);
+      }
+
+      function getDistanceHint(width, height) {
+        const area = width * height;
+        if (area > 100000) return "very close";
+        if (area > 50000) return "close";
+        return "far";
+      }
+
+      async function detectFrame() {
+        if (!isDetectionRunning) return;
+
+        const predictions = await model.detect(video);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (predictions.length > 0) {
+          if (!window.speechSynthesis.speaking) vibrate();
+
+          for (let i = 0; i < predictions.length; i++) {
+            const prediction = predictions[i];
+            const [x, y, width, height] = prediction.bbox;
+            const text = `${prediction.class} (${getDistanceHint(width, height)})`;
+
+            ctx.strokeStyle = "#00FFFF";
+            ctx.lineWidth = 3;
+            ctx.strokeRect(x, y, width, height);
+
+            ctx.fillStyle = "#00FFFF";
+            ctx.font = "18px Arial";
+            const textWidth = ctx.measureText(text).width;
+            ctx.fillRect(x, y - 25, textWidth + 10, 25);
+            ctx.fillStyle = "#000";
+            ctx.fillText(text, x + 5, y - 5);
+
+            if (i === 0 && !window.speechSynthesis.speaking) {
+              const panDirection = x < canvas.width / 2 ? -1 : 1;
+              speak(`Obstacle ${getDistanceHint(width, height)} to your ${panDirection < 0 ? "left" : "right"}: ${prediction.class}`, panDirection);
+            }
+          }
+        }
+
+        updateObjectList(predictions);
+        const guidance = getPathGuidance(predictions);
+        if (guidance && !window.speechSynthesis.speaking) speak(guidance);
+
+        detectionFrameId = requestAnimationFrame(detectFrame);
+      }
+
+      function speak(text, pan = 0) {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.volume = 1.5;
+        window.speechSynthesis.speak(utterance);
+      }
+
+      function updateObjectList(predictions) {
+        // your existing implementation
+      }
+
+      function getPathGuidance(predictions) {
+        // your existing implementation
+      }
+
+      themeToggleBtn.onclick = () => {
+        document.body.classList.toggle("dark-mode");
+        document.body.classList.toggle("light-mode");
+        themeToggleBtn.textContent = document.body.classList.contains("dark-mode")
+          ? "Switch to Light Mode"
+          : "Switch to Dark Mode";
+        playClick();
+      };
+
+      document.body.classList.add("light-mode");
+    </script>
+  </body>
+</html>
